@@ -9,9 +9,7 @@ if (!process.env.REDIS_URL) {
 }
 
 const redis = new Redis(process.env.REDIS_URL);
-// Shared by every app/api/** route — an unhandled ioredis "error" event is
-// fatal to the process (Node's default EventEmitter behavior), so without
-// this ANY transient Redis blip crashes the whole relay.
+// ADR-0008: Durable relay queues and receive transport
 redis.on("error", (err) => console.error("[redis] error:", err));
 
 export default redis;

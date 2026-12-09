@@ -3,9 +3,7 @@ import { createHmac } from "node:crypto";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// Mock the db pool and redis client before the route module loads — the
-// real modules throw/connect at import time (redis.ts throws if REDIS_URL
-// is unset), same pattern as lib/__tests__/profiles-api.test.ts.
+/** Mock the db pool and redis client before the route loads; the real modules connect or throw at import time. */
 const mockDbQuery = vi.fn();
 vi.mock("@/lib/db", () => ({ default: { query: mockDbQuery } }));
 
@@ -84,10 +82,13 @@ describe("POST /api/relay/events", () => {
     expect(JSON.stringify(payload)).not.toContain("Coder");
   });
 
+  /**
+   * write.staged legitimately maps to approval_needed — an attacker (or a
+   * buggy gateway holding any of the profile's keys) tries to force the
+   * "error" category via the data field instead.
+   * Legitimate routing fields still pass through.
+   */
   it("does NOT let a client-supplied data.category override the server-computed category", async () => {
-    // write.staged legitimately maps to approval_needed — an attacker (or a
-    // buggy gateway holding any of the profile's keys) tries to force the
-    // "error" category via the data field instead.
     const body = {
       profile_id: PROFILE_ID,
       event_type: "write.staged",
@@ -106,7 +107,7 @@ describe("POST /api/relay/events", () => {
     expect(payload.data.category).toBe("approval_needed");
     expect(payload.data.event_type).toBe("write.staged");
     expect(payload.data.profile_id).toBe(PROFILE_ID);
-    expect(payload.data.screen).toBe("agent"); // legitimate routing fields still pass through
+    expect(payload.data.screen).toBe("agent");
   });
 
   it("rejects a missing signature with 401 and does not publish", async () => {
@@ -141,8 +142,9 @@ describe("POST /api/relay/events", () => {
     expect(mockRedisPublish).not.toHaveBeenCalled();
   });
 
+  /** 11 is over the per-profile EVENTS_RATE_LIMIT_PER_MINUTE cap of 10. */
   it("rate-limits with 429 once the per-profile window cap is exceeded", async () => {
-    mockRedisIncr.mockResolvedValue(11); // over EVENTS_RATE_LIMIT_PER_MINUTE (10)
+    mockRedisIncr.mockResolvedValue(11);
     const body = { profile_id: PROFILE_ID, event_type: "run.completed", ts: Date.now() };
     const res = await POST(makeRequest(body, sign(API_KEY, JSON.stringify(body))));
     expect(res.status).toBe(429);

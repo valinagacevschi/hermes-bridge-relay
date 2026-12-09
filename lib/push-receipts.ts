@@ -1,22 +1,6 @@
 // Generated from expo-hermes; edit the private source, not this mirror.
-/**
- * Expo push receipt reconciliation (#65).
- *
- * Sending a push is two-phase. `POST /--/api/v2/push/send` returns a *ticket*,
- * which only means Expo accepted the message. The real outcome — including a
- * token APNs/FCM has revoked — appears later on
- * `POST /--/api/v2/push/getReceipts`. `server/push.ts` checked only the ticket,
- * so a token that died after acceptance kept producing `[push] sent` forever,
- * was never pruned, and nothing anywhere showed that delivery had stopped.
- *
- * Also treats APNs BadDeviceToken (surfaces as Expo DeveloperError) as dead:
- * single-device notify picks the last token, so an unpruned BadDeviceToken
- * permanently silences pushes while older healthy tokens sit unused.
- *
- * This module holds the pure decision logic; server/push.ts owns the timer,
- * the HTTP call and the DB writes — same split as lib/relay-events.ts and its
- * route.
- */
+/** Expo push receipt reconciliation (#65). */
+// ADR-0010: ticket acceptance is not delivery; receipts and BadDeviceToken drive token pruning.
 
 /** Expo's per-receipt shape. `details.error` carries the machine-readable code. */
 export type ExpoReceipt = {
@@ -72,9 +56,7 @@ export function isDeadTokenError(
   message?: string
 ): boolean {
   if (error === DEAD_TOKEN_ERROR) return true;
-  // APNs BadDeviceToken usually arrives as details.error=DeveloperError plus
-  // details.apns.reason (and often the reason echoed in message). Either
-  // signal is enough — ticket-time errors may omit the apns object.
+  // ADR-0010: BadDeviceToken arrives as DeveloperError plus apns.reason; either signal is enough.
   if (details?.apns?.reason === BAD_DEVICE_TOKEN_REASON) return true;
   if (error === "DeveloperError" && message?.includes(BAD_DEVICE_TOKEN_REASON)) return true;
   return false;
