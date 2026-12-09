@@ -5,8 +5,7 @@ import { Pool } from "pg";
 config({ override: true });
 
 const db = new Pool({ connectionString: process.env.DATABASE_URL });
-// Same reasoning as lib/redis.ts — pg.Pool emits "error" on a background
-// (idle-client) connection failure, and an unhandled one is fatal.
+// ADR-0008: Durable relay queues and receive transport
 db.on("error", (err) => console.error("[db] pool error:", err));
 
 export default db;

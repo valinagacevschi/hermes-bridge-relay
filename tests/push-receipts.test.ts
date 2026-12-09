@@ -24,9 +24,11 @@ function ticket(sentAt: number, over: Partial<PendingTicket> = {}): PendingTicke
 }
 
 describe("planReceiptSweep", () => {
+  /**
+   * Asking immediately just returns an absent receipt, which would look
+   * indistinguishable from a lost one.
+   */
   it("skips tickets too fresh to have a receipt yet", () => {
-    // Asking immediately just returns an absent receipt, which would look
-    // indistinguishable from a lost one.
     const pending = new Map([["t1", ticket(NOW - 1_000)]]);
     expect(planReceiptSweep(pending, NOW)).toEqual({ query: [], abandon: [] });
   });
@@ -57,10 +59,12 @@ describe("isDeadTokenError", () => {
     expect(isDeadTokenError(DEAD_TOKEN_ERROR)).toBe(true);
   });
 
+  /**
+   * Live failure mode: ticket accepted, receipt error DeveloperError +
+   * apns.reason BadDeviceToken. Leaving that token as last-wins permanently
+   * silenced notify for profiles that still had healthy older tokens.
+   */
   it("treats APNs BadDeviceToken (DeveloperError) as dead", () => {
-    // Live failure mode: ticket accepted, receipt error DeveloperError +
-    // apns.reason BadDeviceToken. Leaving that token as last-wins permanently
-    // silenced notify for profiles that still had healthy older tokens.
     expect(
       isDeadTokenError("DeveloperError", {
         error: "DeveloperError",
@@ -137,9 +141,11 @@ describe("interpretReceipts", () => {
     expect(v.failed).toEqual([]);
   });
 
+  /**
+   * MessageRateExceeded / MessageTooBig / InvalidCredentials are faults to
+   * log, not reasons to unregister a working device.
+   */
   it("does NOT prune on a transient error", () => {
-    // MessageRateExceeded / MessageTooBig / InvalidCredentials are faults to
-    // log, not reasons to unregister a working device.
     const pending = new Map([["t1", ticket(NOW)]]);
     const v = interpretReceipts(
       { t1: { status: "error", details: { error: "MessageRateExceeded" } } },
@@ -150,8 +156,8 @@ describe("interpretReceipts", () => {
     expect(v.failed[0]?.error).toBe("MessageRateExceeded");
   });
 
+  /** The whole point of this module: silence must not be read as success. */
   it("treats a missing receipt as unresolved, never as delivered", () => {
-    // The whole point of this module: silence must not be read as success.
     const pending = new Map([["t1", ticket(NOW)]]);
     const v = interpretReceipts({}, ["t1"], pending);
     expect(v.unresolved).toEqual(["t1"]);
@@ -198,9 +204,11 @@ describe("interpretReceipts", () => {
     expect(v.unresolved).toEqual(["gone1"]);
   });
 
+  /**
+   * A dead verdict for an unknown ticket must not produce a prune with a
+   * guessed profile/token.
+   */
   it("cannot prune a token it has no record of", () => {
-    // A dead verdict for an unknown ticket must not produce a prune with a
-    // guessed profile/token.
     const v = interpretReceipts(
       { t1: { status: "error", details: { error: DEAD_TOKEN_ERROR } } },
       ["t1"],

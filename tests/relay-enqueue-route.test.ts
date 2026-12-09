@@ -1,8 +1,7 @@
 // Generated from expo-hermes; edit the private source, not this mirror.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// Mock db + redis before the route module loads. Unlike relay-events-route.test.ts,
-// enqueue needs a db.connect() client for the advisory-locked seq allocation.
+/** Mock db + redis before the route loads; enqueue also needs a db.connect() client. */
 const mockDbQuery = vi.fn();
 const mockClientQuery = vi.fn();
 const mockRelease = vi.fn();
@@ -24,14 +23,17 @@ const MSG_ID = "m1";
 const FRAME = "sealed-base64";
 const PROFILE_NAME = "work-macbook";
 
-/** `existingSeq` non-null makes the msg_id look already-enqueued. */
+/**
+ * `existingSeq` non-null makes the msg_id look already-enqueued.
+ * Other statements (BEGIN/COMMIT/lock/INSERT/DELETE-eviction) return no rows.
+ */
 function stubClient(existingSeq: number | null) {
   mockClientQuery.mockImplementation(async (sql: string) => {
     if (/SELECT seq FROM messages WHERE profile_id/.test(sql)) {
       return { rows: existingSeq === null ? [] : [{ seq: String(existingSeq) }] };
     }
     if (/COALESCE\(MAX\(seq\)/.test(sql)) return { rows: [{ next: "7" }] };
-    return { rows: [] }; // BEGIN/COMMIT/lock/INSERT/DELETE-eviction
+    return { rows: [] };
   });
 }
 
@@ -76,9 +78,11 @@ describe("POST /api/relay/enqueue", () => {
     expect(mockRedisPublish).toHaveBeenCalledWith(`hermes:${PROFILE_ID}:out`, FRAME);
   });
 
+  /**
+   * The adapter tags every reply, so a "turn finished" body would fire once
+   * per send of a multi-send turn.
+   */
   it("uses the relay-known laptop name without exposing message content", async () => {
-    // The adapter tags every reply, so a "turn finished" body would fire once
-    // per send of a multi-send turn.
     await POST(makeRequest({ msg_id: "a", sealed_frame: FRAME, category: "turn_complete" }));
     await POST(makeRequest({ msg_id: "b", sealed_frame: FRAME, category: "turn_complete" }));
 
@@ -103,8 +107,8 @@ describe("POST /api/relay/enqueue", () => {
     expect(pushes[0].data.screen).toBeUndefined();
   });
 
+  /** A gateway holding the profile's hb_ key must not pick its own destination. */
   it("does not let a caller claim a category this path may not use", async () => {
-    // A gateway holding the profile's hb_ key must not pick its own destination.
     const res = await POST(makeRequest({ msg_id: MSG_ID, sealed_frame: FRAME, category: "error" }));
     expect(res.status).toBe(200);
 
