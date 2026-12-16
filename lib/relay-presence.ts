@@ -63,7 +63,7 @@ export function createHeartbeatMonitor(socket: { ping: () => void; terminate: ()
       try {
         socket.ping();
       } catch {
-        // Closing sockets are cleaned up by their close handler.
+        // ADR-0008: Durable relay queues and receive transport
       }
     },
   };

@@ -55,8 +55,10 @@ export function inviteId(): string {
   return `inv_${randomBytes(8).toString("hex")}`;
 }
 
-// Pairing token used by both the QR flow and manual entry. Keep this in the
-// speakable format so the code shown by the laptop can be typed into the app.
+/**
+ * Pairing token used by both the QR flow and manual entry. Keep this in the
+ * speakable format so the code shown by the laptop can be typed into the app.
+ */
 export function pairToken(): string {
   return speakableToken();
 }

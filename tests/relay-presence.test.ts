@@ -86,10 +86,10 @@ describe("relay presence helpers", () => {
     const ping = vi.fn();
     const terminate = vi.fn();
     const heartbeat = createHeartbeatMonitor({ ping, terminate });
-    heartbeat.tick(); // first ping
-    heartbeat.tick(); // one missed pong
+    heartbeat.tick();
+    heartbeat.tick();
     expect(terminate).not.toHaveBeenCalled();
-    heartbeat.tick(); // two consecutive misses
+    heartbeat.tick();
     expect(terminate).toHaveBeenCalledOnce();
     expect(ping).toHaveBeenCalledTimes(2);
   });

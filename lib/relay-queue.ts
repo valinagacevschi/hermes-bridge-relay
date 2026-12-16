@@ -1,25 +1,6 @@
 // Generated from expo-hermes; edit the private source, not this mirror.
-/**
- * The durable message queues (#41) — one owner for both directions.
- *
- * The relay buffers sealed frames so they survive the other end being offline:
- * `messages` for gateway->phone (drained by GET /api/relay/pending) and
- * `inbound_messages` for phone->gateway (replayed by server/ws.ts on
- * reconnect). Both are per-profile monotonic `seq` spaces with a `msg_id`
- * dedup key, and both are `PRIMARY KEY (profile_id, seq)`.
- *
- * That shared shape was previously written out four times — seq allocation
- * copy-pasted between enqueue+api.ts and message+api.ts differing only in the
- * table name, and floor-raising between enqueue+api.ts and server/push.ts. The
- * copies were free to drift, which is exactly how a cursor bug of this class
- * gets written. Everything about allocation, eviction, the floor and gap
- * detection lives here now.
- *
- * NOT importable from server/ws.ts, server/http.ts or db/migrate.ts: the
- * Dockerfile transpiles those without --bundle and the runtime image carries no
- * lib/. server/push.ts IS bundled (--bundle --packages=external, for
- * lib/push-receipts.ts) so it may import this.
- */
+/** Durable relay message queues (#41). */
+// ADR-0008: durable relay queues — one owner for allocation, eviction, floor and gap detection
 
 import type { PoolClient } from "pg";
 
@@ -34,14 +15,8 @@ export const QUEUE_CAP_PER_PROFILE = 1000;
 /** Bound on a single catch-up/replay page — callers re-request with the advanced cursor. */
 export const PAGE_LIMIT = 500;
 
-/**
- * The two durable queues. `lockKey` is carried per table rather than derived
- * from the name: these are the exact advisory-lock namespaces already in
- * production, and both tables are PRIMARY KEY (profile_id, seq). Change a key
- * and a rolling deploy leaves one replica locking on the old namespace and
- * another on the new one, so they allocate the same seq, the INSERT fails, and
- * the caller loses the message to a 500 it only logs.
- */
+/** The two durable queues, with their per-table advisory-lock namespaces. */
+// ADR-0008: lock keys are stable across rolling deploys; the INSERT fails if replicas disagree.
 export type QueueName = "messages" | "inbound_messages";
 
 const LOCK_KEY: Record<QueueName, (profileId: string) => string> = {
