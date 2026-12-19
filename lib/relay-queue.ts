@@ -12,6 +12,13 @@ import type { PoolClient } from "pg";
  */
 export const QUEUE_CAP_PER_PROFILE = 1000;
 
+/**
+ * Count-cap on the durable phone->gateway buffer. Matches the gateway->phone
+ * cap so a disconnected Laptop cannot accumulate inbound rows indefinitely
+ * between the hourly age prunes.
+ */
+export const INBOUND_QUEUE_CAP_PER_PROFILE = 1000;
+
 /** Bound on a single catch-up/replay page — callers re-request with the advanced cursor. */
 export const PAGE_LIMIT = 500;
 
@@ -92,6 +99,33 @@ export async function raiseFloor(
   );
 }
 
+export type FloorUpdate = { profileId: string; seq: number };
+
+/**
+ * Raise many profiles' eviction floors in one batched SQL statement. Duplicate
+ * profile ids are collapsed to the highest seq before updating.
+ */
+export async function raiseFloors(
+  client: Pick<PoolClient, "query">,
+  updates: readonly FloorUpdate[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  const floorByProfile = new Map<string, number>();
+  for (const update of updates) {
+    const current = floorByProfile.get(update.profileId) ?? 0;
+    floorByProfile.set(update.profileId, Math.max(current, update.seq));
+  }
+  const profileIds = [...floorByProfile.keys()];
+  const seqs = [...floorByProfile.values()];
+  await client.query(
+    `UPDATE profiles AS p
+     SET messages_floor_seq = GREATEST(p.messages_floor_seq, u.seq)
+     FROM unnest($1::text[], $2::bigint[]) AS u(profile_id, seq)
+     WHERE p.id = u.profile_id`,
+    [profileIds, seqs]
+  );
+}
+
 /**
  * Drop the oldest gateway->phone rows beyond `cap` and raise the floor to the
  * highest seq evicted. Same transaction as the insert that triggered it, so
@@ -114,6 +148,28 @@ export async function evictBeyondCap(
   );
   if (evicted.length === 0) return;
   await raiseFloor(client, profileId, Math.max(...evicted.map((r) => Number(r.seq))));
+}
+
+/**
+ * Drop the oldest phone->gateway rows beyond `cap`. The inbound direction has
+ * no client-rendered gap notice, so this only bounds retained rows and returns
+ * the number deleted. Runs in the same transaction as the insert that
+ * triggered it.
+ */
+export async function evictInboundBeyondCap(
+  client: Pick<PoolClient, "query">,
+  profileId: string,
+  cap: number = INBOUND_QUEUE_CAP_PER_PROFILE
+): Promise<number> {
+  const result = await client.query(
+    `DELETE FROM inbound_messages
+     WHERE profile_id = $1 AND seq <= (
+       SELECT seq FROM inbound_messages WHERE profile_id = $1
+       ORDER BY seq DESC LIMIT 1 OFFSET $2
+     )`,
+    [profileId, cap]
+  );
+  return result.rowCount ?? 0;
 }
 
 /**

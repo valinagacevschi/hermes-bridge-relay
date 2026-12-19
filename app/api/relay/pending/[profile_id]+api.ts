@@ -3,7 +3,7 @@ import { config } from "dotenv";
 
 import { requireApiKey } from "@/lib/auth";
 import db from "@/lib/db";
-import { PAGE_LIMIT, computeGap } from "@/lib/relay-queue";
+import { INBOUND_QUEUE_CAP_PER_PROFILE, PAGE_LIMIT, computeGap } from "@/lib/relay-queue";
 
 config({ override: true });
 
@@ -45,5 +45,10 @@ export async function GET(request: Request): Promise<Response> {
   const cursor = Math.max(since, floor, messages[messages.length - 1]?.seq ?? 0);
   const gap = computeGap(since, floor);
 
-  return Response.json({ messages, cursor, gap });
+  return Response.json({
+    messages,
+    cursor,
+    gap,
+    inbound_cap: INBOUND_QUEUE_CAP_PER_PROFILE,
+  });
 }

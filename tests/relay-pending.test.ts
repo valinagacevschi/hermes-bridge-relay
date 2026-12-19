@@ -1,5 +1,6 @@
 // Generated from expo-hermes; edit the private source, not this mirror.
 import { GET } from "@/app/api/relay/pending/[profile_id]+api";
+import { INBOUND_QUEUE_CAP_PER_PROFILE } from "@/lib/relay-queue";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/auth", () => ({ requireApiKey: vi.fn(async () => null) }));
@@ -27,7 +28,11 @@ describe("pending relay cursor", () => {
       const response = await GET(
         new Request(`https://relay.test/api/relay/pending/p1?since=${since}`)
       );
-      expect(await response.json()).toMatchObject({ cursor, gap });
+      expect(await response.json()).toMatchObject({
+        cursor,
+        gap,
+        inbound_cap: INBOUND_QUEUE_CAP_PER_PROFILE,
+      });
     }
   );
 });

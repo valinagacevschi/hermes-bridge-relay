@@ -4,6 +4,7 @@ import { config } from "dotenv";
 import db from "@/lib/db";
 import redis from "@/lib/redis";
 import { chatCategoryFor } from "@/lib/relay-events";
+import { jsonBodyErrorResponse, readJsonBody } from "@/lib/relay-ingress";
 import { allocateAndInsert, evictBeyondCap } from "@/lib/relay-queue";
 
 config({ override: true });
@@ -38,12 +39,15 @@ export async function POST(request: Request): Promise<Response> {
   }
   const { profile_id, profile_name } = keyRows[0];
 
-  const body = await request.json().catch(() => ({}));
-  const { msg_id, sealed_frame, category } = body as {
+  const parsed = await readJsonBody<{
     msg_id?: string;
     sealed_frame?: string;
     category?: string;
-  };
+  }>(request);
+  if (!parsed.ok) {
+    return jsonBodyErrorResponse(parsed);
+  }
+  const { msg_id, sealed_frame, category } = parsed.body;
   if (!msg_id || !sealed_frame) {
     return Response.json({ error: "msg_id and sealed_frame required" }, { status: 400 });
   }

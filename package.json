@@ -11,7 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "build": "expo export --platform web",
-    "build:server": "esbuild server/http.ts db/migrate.ts --platform=node --format=esm --out-extension:.js=.mjs --outdir=. && esbuild server/ws.ts --bundle --packages=external --platform=node --format=esm --outfile=server/ws.mjs && esbuild server/push.ts --bundle --packages=external --platform=node --format=esm --outfile=server/push.mjs",
+    "build:server": "esbuild server/http.ts --bundle --packages=external --platform=node --format=esm --outfile=server/http.mjs && esbuild server/ws.ts --bundle --packages=external --platform=node --format=esm --outfile=server/ws.mjs && esbuild server/push.ts --bundle --packages=external --platform=node --format=esm --outfile=server/push.mjs && esbuild db/migrate.ts --platform=node --format=esm --outfile=db/migrate.mjs",
     "start:http": "node server/http.mjs",
     "start:ws": "node server/ws.mjs",
     "start:push": "node server/push.mjs",

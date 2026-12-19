@@ -1,6 +1,8 @@
 // Generated from expo-hermes; edit the private source, not this mirror.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { MAX_JSON_BODY_BYTES } from "@/lib/relay-ingress";
+
 /** Mock db + redis before the route loads; enqueue also needs a db.connect() client. */
 const mockDbQuery = vi.fn();
 const mockClientQuery = vi.fn();
@@ -138,6 +140,23 @@ describe("POST /api/relay/enqueue", () => {
   it("requires msg_id and sealed_frame", async () => {
     const res = await POST(makeRequest({ msg_id: MSG_ID }));
     expect(res.status).toBe(400);
+    expect(mockRedisPublish).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversized body with 413 before connecting or publishing", async () => {
+    const res = await POST(
+      makeRequest({
+        msg_id: MSG_ID,
+        sealed_frame: "x".repeat(MAX_JSON_BODY_BYTES),
+      })
+    );
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({
+      error: "body_too_large",
+      max_bytes: MAX_JSON_BODY_BYTES,
+    });
+    expect(mockClientQuery).not.toHaveBeenCalled();
     expect(mockRedisPublish).not.toHaveBeenCalled();
   });
 });

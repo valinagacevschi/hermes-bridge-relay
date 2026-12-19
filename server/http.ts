@@ -5,8 +5,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 
-import Redis from "ioredis";
 import { Pool } from "pg";
+
+import { startNodeSseSession } from "@/lib/relay-sse";
+import { getSharedRelaySubscriber } from "@/lib/relay-subscriber";
 
 config({ override: true });
 
@@ -70,28 +72,19 @@ async function handleSSE(req: IncomingMessage, res: ServerResponse) {
   // Disable Nagle's algorithm so small SSE chunks flush immediately over the network.
   req.socket?.setNoDelay(true);
 
-  res.writeHead(200, {
-    "Content-Type": "text/event-stream",
-    "Cache-Control": "no-cache",
-    Connection: "keep-alive",
-    "X-Accel-Buffering": "no",
+  const subscriber = getSharedRelaySubscriber(REDIS_URL);
+  const session = await startNodeSseSession({
+    res,
+    subscriber,
+    channel: `hermes:${profile_id}:out`,
+    isAborted: () => Boolean(req.destroyed || req.aborted),
   });
-  res.flushHeaders();
-
-  const sub = new Redis(REDIS_URL);
-  // Without this, ioredis emits an unhandled "error" event on any transient
-  // connection blip, which Node treats as an uncaught exception and crashes
-  // the whole process — killing every open SSE connection at once.
-  sub.on("error", (err) => console.error("[relay-http] redis error:", err));
-  sub.subscribe(`hermes:${profile_id}:out`);
-  sub.on("message", (_, msg) => res.write(`data: ${msg}\n\n`));
-
-  const heartbeat = setInterval(() => res.write(": ping\n\n"), 15_000);
-
-  req.on("close", () => {
-    clearInterval(heartbeat);
-    sub.unsubscribe().then(() => sub.quit());
-  });
+  const onClose = () => {
+    void session.close();
+  };
+  req.once("close", onClose);
+  req.once("aborted", onClose);
+  if (req.destroyed || req.aborted) void session.close();
 }
 
 const port = Number(process.env.PORT ?? 3000);

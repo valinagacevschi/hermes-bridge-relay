@@ -2,12 +2,15 @@
 import { randomUUID } from "node:crypto";
 
 import { config } from "dotenv";
-import Redis from "ioredis";
+
+import type { PoolClient } from "pg";
 
 import { requireApiKey } from "@/lib/auth";
 import db from "@/lib/db";
 import redis from "@/lib/redis";
-import { allocateAndInsert } from "@/lib/relay-queue";
+import { jsonBodyErrorResponse, readJsonBody } from "@/lib/relay-ingress";
+import { allocateAndInsert, evictInboundBeyondCap } from "@/lib/relay-queue";
+import { getSharedRelaySubscriber } from "@/lib/relay-subscriber";
 
 config({ override: true });
 
@@ -17,21 +20,41 @@ config({ override: true });
 // Laptop handlers with their own bound must answer inside it.
 const RPC_REPLY_TIMEOUT_MS = 12_000;
 
+/**
+ * Inbound has no chat UI to render a gap notice in, so it is capped by
+ * evicting the oldest rows in the same transaction as the insert, with
+ * age-pruning remaining as the backstop in server/push.ts.
+ */
+async function insertInboundCapped(
+  client: PoolClient,
+  profileId: string,
+  msgId: string,
+  sealedFrame: string
+): Promise<number> {
+  const allocated = await allocateAndInsert(client, {
+    queue: "inbound_messages",
+    profileId,
+    msgId,
+    sealedFrame,
+  });
+  if (allocated.isNew) {
+    await evictInboundBeyondCap(client, profileId);
+  }
+  return allocated.seq;
+}
+
 export async function POST(request: Request): Promise<Response> {
-  const body = await request.json().catch(() => ({}));
-  const {
-    profile_id,
-    content,
-    role = "user",
-    rpc_id,
-    msg_id,
-  } = body as {
+  const parsed = await readJsonBody<{
     profile_id?: string;
     content?: string;
     role?: string;
     rpc_id?: string;
     msg_id?: string;
-  };
+  }>(request);
+  if (!parsed.ok) {
+    return jsonBodyErrorResponse(parsed);
+  }
+  const { profile_id, content, role = "user", rpc_id, msg_id } = parsed.body;
 
   if (!profile_id || !content) {
     return Response.json({ error: "profile_id and content required" }, { status: 400 });
@@ -61,15 +84,7 @@ export async function POST(request: Request): Promise<Response> {
     const client = await db.connect();
     try {
       await client.query("BEGIN");
-      // No cap or floor here (unlike the gateway->phone queue): the gateway
-      // has no chat UI to render a gap notice in, so inbound_messages is
-      // age-pruned only — see server/push.ts pruneInboundMessages.
-      ({ seq } = await allocateAndInsert(client, {
-        queue: "inbound_messages",
-        profileId: profile_id,
-        msgId: dedupId,
-        sealedFrame: content,
-      }));
+      seq = await insertInboundCapped(client, profile_id, dedupId, content);
       await client.query("COMMIT");
     } catch (err) {
       await client.query("ROLLBACK");
@@ -87,21 +102,21 @@ export async function POST(request: Request): Promise<Response> {
   // lossy/flaky receive stream — a response can no longer be dropped in a
   // reconnect gap.
   if (role === "rpc.request" && rpc_id) {
-    const sub = new Redis(redisUrl);
-    // See server/http.ts — an unhandled ioredis "error" event crashes the process.
-    sub.on("error", (err) => console.error("[relay-message] redis error:", err));
+    const subscriber = getSharedRelaySubscriber(redisUrl);
+    let resolveReply: ((frame: string) => void) | null = null;
+    const reply = new Promise<string>((resolve) => {
+      resolveReply = resolve;
+    });
+    let release: (() => Promise<void>) | null = null;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
     try {
-      await sub.subscribe(`hermes:${profile_id}:rpcout`);
-
-      const reply = new Promise<string | null>((resolve) => {
-        sub.on("message", (_channel, raw) => {
-          try {
-            const o = JSON.parse(raw) as { rpc_id?: string; frame?: string };
-            if (o.rpc_id === rpc_id && typeof o.frame === "string") resolve(o.frame);
-          } catch {
-            // ignore malformed reply
-          }
-        });
+      release = await subscriber.subscribe(`hermes:${profile_id}:rpcout`, (_channel, raw) => {
+        try {
+          const o = JSON.parse(raw) as { rpc_id?: string; frame?: string };
+          if (o.rpc_id === rpc_id && typeof o.frame === "string") resolveReply?.(o.frame);
+        } catch {
+          return;
+        }
       });
 
       const receivers = await redis.publish(`hermes:${profile_id}:in`, inEnvelope);
@@ -111,7 +126,9 @@ export async function POST(request: Request): Promise<Response> {
 
       const frame = await Promise.race([
         reply,
-        new Promise<null>((r) => setTimeout(() => r(null), RPC_REPLY_TIMEOUT_MS)),
+        new Promise<null>((resolve) => {
+          timeout = setTimeout(() => resolve(null), RPC_REPLY_TIMEOUT_MS);
+        }),
       ]);
 
       if (!frame) {
@@ -119,7 +136,8 @@ export async function POST(request: Request): Promise<Response> {
       }
       return Response.json({ frame });
     } finally {
-      sub.quit();
+      if (timeout) clearTimeout(timeout);
+      if (release) await release();
     }
   }
 
