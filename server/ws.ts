@@ -2,6 +2,8 @@
 import { createServer } from "node:http";
 import type { IncomingMessage } from "node:http";
 import { createHeartbeatMonitor, createLastSeenTracker } from "@/lib/relay-presence";
+import { getSharedRelaySubscriber } from "@/lib/relay-subscriber";
+import { RelaySocketFanout, replayGatewayBacklog } from "@/lib/relay-ws";
 import { config } from "dotenv";
 import Redis from "ioredis";
 import { Pool } from "pg";
@@ -87,6 +89,11 @@ pool.on("error", (err) => console.error("[relay-ws] pg pool error:", err));
 const pub = new Redis(REDIS_URL);
 // See app/api/relay/stream — an unhandled ioredis "error" event crashes the process.
 pub.on("error", (err) => console.error("[relay-ws] redis pub error:", err));
+const subscriber = getSharedRelaySubscriber(REDIS_URL, (url) => {
+  const client = new Redis(url);
+  client.on("error", (err) => console.error("[relay-ws] redis sub error:", err));
+  return client;
+});
 const httpServer = createServer();
 httpServer.on("error", (err) => console.error("[relay-ws] http server error:", err));
 const wss = new WebSocketServer({ server: httpServer });
@@ -117,8 +124,9 @@ async function handleConnection(ws: WebSocket, req: IncomingMessage) {
   }
 
   const channel = role === "mobile" ? "out" : "in";
-  const sub = new Redis(REDIS_URL);
-  sub.on("error", (err) => console.error(`[relay-ws] redis sub error (${role}):`, err));
+  const fanout = new RelaySocketFanout({ ws, startDraining: role === "gateway" });
+  const lastSeen = role === "gateway" ? createLastSeenTracker(pub, profile_id) : null;
+  let heartbeat: ReturnType<typeof setInterval> | null = null;
 
   // Gateway reconnect replay (#41): subscribe first (per the same "subscribe
   // before publish" reasoning as the RPC path in message+api.ts), then buffer
@@ -127,53 +135,51 @@ async function handleConnection(ws: WebSocket, req: IncomingMessage) {
   // backlog row. Flushed once the ordered backlog send completes. No-op for
   // role=mobile (draining stays false — that side has its own replay via
   // GET /api/relay/pending, unrelated to this WS).
-  let draining = role === "gateway";
-  const liveBuffer: string[] = [];
+  const onClose = () => {
+    if (heartbeat) clearInterval(heartbeat);
+    void fanout.close();
+    if (lastSeen) void lastSeen.close();
+    console.log(`[ws] ${role} disconnected: ${profile_id}`);
+  };
+  ws.on("error", (err) => console.error(`[ws] socket error (${role}):`, err));
+  ws.on("close", onClose);
 
-  sub.subscribe(`hermes:${profile_id}:${channel}`);
-  sub.on("message", (_, msg) => {
-    if (draining) {
-      liveBuffer.push(msg);
-      return;
-    }
-    ws.send(msg);
-  });
-  console.log(`[ws] ${role} connected: ${profile_id}`);
-
-  const lastSeen = role === "gateway" ? createLastSeenTracker(pub, profile_id) : null;
-  if (lastSeen) void lastSeen.connect();
-
-  // Handshake — gateway only (see DESCRIPTOR comment above).
   if (role === "gateway") {
-    ws.send(JSON.stringify(DESCRIPTOR));
-
-    const since = Number(url.searchParams.get("since") ?? "0") || 0;
-    try {
-      const { rows: backlog } = await pool.query<{ seq: string; sealed_frame: string }>(
-        "SELECT seq, sealed_frame FROM inbound_messages WHERE profile_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3",
-        [profile_id, since, REPLAY_PAGE_LIMIT]
-      );
-      for (const row of backlog) {
+    await replayGatewayBacklog({
+      subscriber,
+      channel: `hermes:${profile_id}:${channel}`,
+      fanout,
+      onSubscribed: () => {
+        // Handshake — gateway only (see DESCRIPTOR comment above).
+        fanout.send(JSON.stringify(DESCRIPTOR));
+        if (lastSeen) void lastSeen.connect();
+      },
+      loadBacklog: async () => {
+        const since = Number(url.searchParams.get("since") ?? "0") || 0;
+        const { rows } = await pool.query<{ seq: string; sealed_frame: string }>(
+          "SELECT seq, sealed_frame FROM inbound_messages WHERE profile_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3",
+          [profile_id, since, REPLAY_PAGE_LIMIT]
+        );
+        return rows.map((row) => ({ seq: Number(row.seq), frame: row.sealed_frame }));
+      },
+      format: (row) =>
         // role is always "user" here — the only durably-queued producer of
         // inbound_messages (app/api/relay/message+api.ts) excludes rpc.request.
-        ws.send(JSON.stringify({ role: "user", content: row.sealed_frame, seq: Number(row.seq) }));
-      }
-    } catch (err) {
-      console.error("[ws] backlog replay error:", err);
-    }
-    draining = false;
-    for (const msg of liveBuffer) ws.send(msg);
-    liveBuffer.length = 0;
-
-    // End-of-backlog marker. The adapter accepts deliberately-stale frames
-    // (allow_stale) only while a replay is genuinely in progress; without
-    // this it can only guess, by timing a grace window off its own connect
-    // clock, which leaves the bypass open for the whole window. Sent AFTER
-    // the liveBuffer flush, not before it: a live message buffered during a
-    // slow drain would otherwise arrive once the window had already closed
-    // and be rejected for having aged past the 60s freshness check.
-    ws.send(JSON.stringify({ type: "backlog_done" }));
+        JSON.stringify({ role: "user", content: row.frame, seq: row.seq }),
+      // End-of-backlog marker. The adapter accepts deliberately-stale frames
+      // (allow_stale) only while a replay is genuinely in progress; without
+      // this it can only guess, by timing a grace window off its own connect
+      // clock, which leaves the bypass open for the whole window. Sent AFTER
+      // the liveBuffer flush, not before it: a live message buffered during a
+      // slow drain would otherwise arrive once the window had already closed
+      // and be rejected for having aged past the 60s freshness check.
+      backlogDoneMessage: JSON.stringify({ type: "backlog_done" }),
+      onBacklogError: (err) => console.error("[ws] backlog replay error:", err),
+    });
+  } else {
+    await fanout.subscribe(subscriber, `hermes:${profile_id}:${channel}`);
   }
+  console.log(`[ws] ${role} connected: ${profile_id}`);
 
   // Heartbeat: ping every 25s so idle connections aren't culled by intermediary
   // proxies (e.g. Netskope) between messages. The Python gateway self-pings, but
@@ -185,7 +191,7 @@ async function handleConnection(ws: WebSocket, req: IncomingMessage) {
     heartbeatMonitor?.pong();
     if (lastSeen) void lastSeen.pong();
   });
-  const heartbeat = setInterval(() => {
+  heartbeat = setInterval(() => {
     if (heartbeatMonitor) {
       heartbeatMonitor.tick();
       return;
@@ -220,16 +226,6 @@ async function handleConnection(ws: WebSocket, req: IncomingMessage) {
       pub.publish(`hermes:${profile_id}:out`, text);
     });
   }
-  // Same reasoning as the Redis/pg clients above — an unhandled "error" on
-  // this socket (protocol error, reset, etc.) is fatal to the process, and
-  // "close" always follows an "error" anyway so no extra cleanup is needed here.
-  ws.on("error", (err) => console.error(`[ws] socket error (${role}):`, err));
-  ws.on("close", () => {
-    clearInterval(heartbeat);
-    sub.quit();
-    if (lastSeen) void lastSeen.close();
-    console.log(`[ws] ${role} disconnected: ${profile_id}`);
-  });
 }
 
 wss.on("connection", (ws, req) => {

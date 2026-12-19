@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_profile_msgid ON messages(profile_id, msg_id);
 CREATE INDEX IF NOT EXISTS idx_messages_profile_seq ON messages(profile_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_created_at ON messages(created_at);
 
 -- Multi-device push support: one profile can have several paired phones, each
 -- with its own Expo token. Replaces the old single expo_push_token column
@@ -119,6 +120,7 @@ CREATE TABLE IF NOT EXISTS inbound_messages (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_inbound_messages_profile_msgid ON inbound_messages(profile_id, msg_id);
 CREATE INDEX IF NOT EXISTS idx_inbound_messages_profile_seq ON inbound_messages(profile_id, seq);
+CREATE INDEX IF NOT EXISTS idx_inbound_messages_created_at ON inbound_messages(created_at);
 
 -- Highest `messages.seq` ever evicted (count-cap or age-prune) for this
 -- profile's gateway->phone direction (#41). /api/relay/pending compares its
@@ -126,6 +128,16 @@ CREATE INDEX IF NOT EXISTS idx_inbound_messages_profile_seq ON inbound_messages(
 -- pruned before you could fetch them" and return a `gap` flag. Gateway->phone
 -- only — the phone is the only side with a chat UI to render a gap notice in.
 ALTER TABLE profiles ADD COLUMN IF NOT EXISTS messages_floor_seq BIGINT NOT NULL DEFAULT 0;
+
+-- Pending Expo push receipts whose tokens may still need pruning after a
+-- relay-push restart. Keyed by Expo ticket id, sent_at is epoch milliseconds.
+CREATE TABLE IF NOT EXISTS pending_push_receipts (
+    ticket_id  TEXT PRIMARY KEY,
+    profile_id TEXT NOT NULL REFERENCES profiles(id),
+    token      TEXT NOT NULL,
+    sent_at    BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pending_push_receipts_sent_at ON pending_push_receipts(sent_at);
 
 -- ── Teardown of the multi-user apparatus (issue 60) ────────────────────────
 -- This file was additive-only by policy. That policy is deliberately broken

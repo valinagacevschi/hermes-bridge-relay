@@ -1,7 +1,7 @@
 // Generated from expo-hermes; edit the private source, not this mirror.
 import { describe, expect, it } from "vitest";
 
-import { allocateAndInsert, computeGap } from "@/lib/relay-queue";
+import { allocateAndInsert, computeGap, evictInboundBeyondCap } from "@/lib/relay-queue";
 
 describe("relay sequence allocation", () => {
   it("allocates above the eviction floor after the retained queue is emptied", async () => {
@@ -40,6 +40,72 @@ describe("relay sequence allocation", () => {
         sealedFrame: "test",
       });
       expect(next.seq).toBe(102);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe("inbound queue eviction", () => {
+  function makeClient(sqlite: DatabaseSync) {
+    return {
+      query: async (sql: string, params: SQLInputValue[] = []) => {
+        const bindings = Object.fromEntries(params.map((value, index) => [`$${index + 1}`, value]));
+        if (/^\s*DELETE/i.test(sql)) {
+          const result = sqlite.prepare(sql).run(bindings);
+          return { rows: [], rowCount: Number(result.changes) };
+        }
+        return { rows: sqlite.prepare(sql).all(bindings) };
+      },
+    };
+  }
+
+  it("keeps exactly cap rows and drops the oldest inbound messages", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(`CREATE TABLE inbound_messages (
+        profile_id TEXT, seq INTEGER, msg_id TEXT, sealed_frame TEXT
+      );
+      INSERT INTO inbound_messages VALUES
+        ('p1', 1, 'm1', 'f1'), ('p1', 2, 'm2', 'f2'),
+        ('p1', 3, 'm3', 'f3'), ('p1', 4, 'm4', 'f4'),
+        ('p2', 1, 'p2m1', 'p2f1');`);
+    try {
+      const client = makeClient(sqlite);
+      const evicted = await evictInboundBeyondCap(client as never, "p1", 3);
+      expect(evicted).toBe(1);
+      expect(
+        sqlite
+          .prepare("SELECT seq FROM inbound_messages WHERE profile_id = 'p1' ORDER BY seq")
+          .all()
+      ).toEqual([{ seq: 2 }, { seq: 3 }, { seq: 4 }]);
+      expect(
+        sqlite
+          .prepare("SELECT COUNT(*) AS count FROM inbound_messages WHERE profile_id = 'p2'")
+          .get()
+      ).toEqual({ count: 1 });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it("leaves an inbound queue at or below the cap untouched", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(`CREATE TABLE inbound_messages (
+        profile_id TEXT, seq INTEGER, msg_id TEXT, sealed_frame TEXT
+      );
+      INSERT INTO inbound_messages VALUES
+        ('p1', 1, 'm1', 'f1'), ('p1', 2, 'm2', 'f2'), ('p1', 3, 'm3', 'f3');`);
+    try {
+      const client = makeClient(sqlite);
+      const evicted = await evictInboundBeyondCap(client as never, "p1", 3);
+      expect(evicted).toBe(0);
+      expect(
+        sqlite
+          .prepare("SELECT COUNT(*) AS count FROM inbound_messages WHERE profile_id = 'p1'")
+          .get()
+      ).toEqual({
+        count: 3,
+      });
     } finally {
       sqlite.close();
     }
