@@ -9,6 +9,8 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    # Above MAX_BLOB_BYTES (lib/relay-ingress.ts), so clients see the API's own 413, not nginx's
+    nginx.ingress.kubernetes.io/proxy-body-size: "61m"
     nginx.ingress.kubernetes.io/configuration-snippet: |
       postpone_output 0;
     # Raw SSE location injected at server{} level — bypasses body_filter_by_lua_block
