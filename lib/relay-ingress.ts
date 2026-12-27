@@ -10,11 +10,11 @@
  */
 export const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 
-/** Existing sealed blob size cap — covers a phone photo or a few-page PDF. */
-export const MAX_BLOB_BYTES = 15 * 1024 * 1024;
+/** Sealed blob size cap (60 MB) — covers a short phone video as well as photos and PDFs. */
+export const MAX_BLOB_BYTES = 60 * 1024 * 1024;
 
-/** Per-laptop total sealed blob storage quota, independent of age pruning. */
-export const BLOB_QUOTA_BYTES_PER_PROFILE = 100 * 1024 * 1024;
+/** Per-laptop total sealed blob storage quota (400 MB), independent of age pruning. */
+export const BLOB_QUOTA_BYTES_PER_PROFILE = 400 * 1024 * 1024;
 
 export type BoundedBodyResult =
   | { ok: true; bytes: Uint8Array }
